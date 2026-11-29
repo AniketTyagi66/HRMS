@@ -10,7 +10,8 @@ services:
     name: nexus-hrms
     runtime: docker
     dockerfilePath: ./Dockerfile
-    plan: starter
+    plan: free
+    autoDeployTrigger: "off"
     healthCheckPath: /api/health
     envVars:
       - key: DATABASE_URL
