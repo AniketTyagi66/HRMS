@@ -1,25 +1,29 @@
+# Render Blueprint: one Docker web service (API + SPA) + managed PostgreSQL.
+databases:
+  - name: nexus-db
+    plan: free
+    databaseName: nexus
+    user: nexus
+
 services:
-  # Backend Service
   - type: web
-    name: hrms-backend
-    env: python
-    region: oregon
-    buildCommand: cd backend && pip install -r requirements.txt
-    startCommand: cd backend && uvicorn main:app --host 0.0.0.0 --port $PORT
+    name: nexus-hrms
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /api/health
     envVars:
       - key: DATABASE_URL
-        value: sqlite:///./hrms.db
-      - key: PYTHON_VERSION
-        value: 3.11.0
-    
-  # Frontend Service
-  - type: web
-    name: hrms-frontend
-    env: static
-    region: oregon
-    buildCommand: cd frontend && npm install && npm run build
-    staticPublishPath: ./frontend/dist
-    routes:
-      - type: rewrite
-        source: /*
-        destination: /index.html
+        fromDatabase:
+          name: nexus-db
+          property: connectionString
+      - key: SECRET_KEY
+        generateValue: true
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: VOYAGE_API_KEY
+        sync: false
+      - key: SEED_ON_START
+        value: "true"
+      - key: WEB_CONCURRENCY
+        value: "2"

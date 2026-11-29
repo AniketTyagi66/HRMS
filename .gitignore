@@ -1,8 +1,23 @@
-# See backend/.gitignore and frontend/.gitignore for details
+# dependencies / envs
+node_modules/
+.venv/
+venv/
 __pycache__/
 *.pyc
-node_modules/
-dist/
+
+# secrets
 .env
+!.env.example
+backend/secrets/
+
+# build output
+frontend/dist/
+backend/static/
+
+# local data
 *.db
-venv/
+*.db-wal
+*.db-shm
+backend/uploads/*
+!backend/uploads/.gitkeep
+.pytest_cache/

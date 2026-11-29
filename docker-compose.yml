@@ -1,0 +1,39 @@
+# Production-like local stack: PostgreSQL + the app container (API + SPA on :8000).
+#   cp .env.example .env   # add ANTHROPIC_API_KEY, set SECRET_KEY
+#   docker compose up --build
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: nexus
+      POSTGRES_USER: nexus
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nexus-dev-password}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nexus -d nexus"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://nexus:${POSTGRES_PASSWORD:-nexus-dev-password}@db:5432/nexus
+      SECRET_KEY: ${SECRET_KEY:-local-compose-secret-change-me-0123456789abcdef}
+      SEED_ON_START: ${SEED_ON_START:-true}
+      CORS_ORIGINS: http://localhost:8000
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    volumes:
+      - uploads:/app/uploads
+
+volumes:
+  pgdata:
+  uploads:
