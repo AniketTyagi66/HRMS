@@ -34,6 +34,7 @@ from app.agents.orchestrator import _check_stop, _context_block, _model_turn, _t
 from app.agents.turn import AgentError
 from app.api.deps import get_current_user
 from app.core.config import settings
+from app.core.mcp_queue import QueueFull, mcp_slot
 from app.core.ratelimit import limiter
 from app.models import User
 
@@ -79,7 +80,26 @@ class Trace:
 
 @asynccontextmanager
 async def mcp_session(email: str, trace: Trace):
-    """Start the MCP server as `email` and yield an initialised client session."""
+    """Start the MCP server as `email` and yield an initialised client session.
+
+    First waits for a free slot in the MCP queue (app/core/mcp_queue.py), so only
+    MCP_MAX_CONCURRENT server processes run at once however many people click.
+    If the queue is still full after MCP_QUEUE_TIMEOUT_S, answers 503 "busy".
+    """
+    try:
+        async with mcp_slot() as waited_ms:
+            if waited_ms > 500:
+                log.info("MCP request for %s waited %d ms in the queue", email, waited_ms)
+            async with _start_mcp(email, trace) as started:
+                yield started
+    except QueueFull:
+        raise HTTPException(503, "The MCP server is busy right now (too many people at once). "
+                                 "Please try again in a few seconds.", headers={"Retry-After": "5"}) from None
+
+
+@asynccontextmanager
+async def _start_mcp(email: str, trace: Trace):
+    """Spawn `python -m app.mcp_server` as `email` and do the MCP initialize handshake."""
     params = StdioServerParameters(
         command=sys.executable,
         args=["-m", "app.mcp_server"],

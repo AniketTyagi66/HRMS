@@ -1,0 +1,32 @@
+# Only the services the backend needs while developing: PostgreSQL + Redis.
+#   docker compose -f docker-compose.dev.yml up -d     start (in the background)
+#   docker compose -f docker-compose.dev.yml down      stop (data is kept in volumes)
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: nexus
+      POSTGRES_USER: nexus
+      POSTGRES_PASSWORD: nexus
+    ports:
+      - "127.0.0.1:5432:5432"   # only this computer can reach it
+    volumes:
+      - pgdata_dev:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nexus -d nexus"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  pgdata_dev:

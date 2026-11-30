@@ -330,3 +330,21 @@ class ChatMessage(TimestampMixin, Base):
     meta: Mapped[dict | None] = mapped_column(JSON)  # agent trace, sources
 
     session: Mapped["ChatSession"] = relationship(back_populates="messages")
+
+
+# ---------------------------------------------------------------- meetings & email
+class OutboxMessage(Base):
+    """One calendar event or email the Meetings feature created (the "Sent" history).
+
+    Used to be a file (var/outbox.jsonl). A database table works when several
+    workers or servers write at the same time, and survives redeploys.
+    `data` holds the whole record exactly as the UI shows it.
+    """
+
+    __tablename__ = "outbox_messages"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)  # evt_… or msg_…
+    kind: Mapped[str] = mapped_column(String(10))  # event | email
+    sent_by: Mapped[str] = mapped_column(String(255), index=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, index=True)
+    data: Mapped[dict] = mapped_column(JSON)

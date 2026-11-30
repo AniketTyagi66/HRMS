@@ -1,4 +1,5 @@
 import logging
+import os
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -10,7 +11,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from sqlalchemy import text
 
@@ -29,7 +29,9 @@ from app.api.routes import (
     recruitment,
 )
 from app.core.config import settings
-from app.core.ratelimit import limiter
+from app.core import mcp_queue
+from app.core.ratelimit import GlobalRateLimit, limiter, rate_limit_exceeded
+from app.core.redis import ping as redis_ping
 from app.db.session import Base, SessionLocal, engine
 from app.services.hr import DomainError
 
@@ -68,8 +70,11 @@ app = FastAPI(
     openapi_url="/api/openapi.json",
 )
 app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded)
 
+# App-wide rate limit (API_RATE_LIMIT per user, see app/core/ratelimit.py). Added
+# before CORS so CORS wraps it and even 429 replies carry CORS headers.
+app.add_middleware(GlobalRateLimit)
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(
     CORSMiddleware,
@@ -134,15 +139,35 @@ for r in api_routers:
     app.include_router(r, prefix=settings.API_PREFIX)
 
 
-@app.get("/api/health", tags=["meta"])
-def health():
+def _db_ok() -> bool:
     try:
         with SessionLocal() as db:
             db.execute(text("SELECT 1"))
-        db_ok = True
+        return True
     except Exception:
-        db_ok = False
-    return {"status": "ok" if db_ok else "degraded", "database": db_ok, "ai_enabled": settings.ai_enabled}
+        return False
+
+
+@app.get("/api/health", tags=["meta"])
+async def health():
+    """Is everything up? Also shows the scaling setup: database type, Redis, MCP queue usage.
+
+    Exempt from rate limits so load balancers / uptime checks can call it freely.
+    """
+    import anyio
+
+    db_ok = await anyio.to_thread.run_sync(_db_ok)  # DB call is blocking: run it off the event loop
+    redis_ok = await redis_ping()  # None = not configured
+    ok = db_ok and redis_ok is not False
+    return {
+        "status": "ok" if ok else "degraded",
+        "database": db_ok,
+        "database_kind": engine.dialect.name,  # sqlite | postgresql
+        "redis": redis_ok,
+        "mcp_queue": await mcp_queue.stats(),
+        "worker_pid": os.getpid(),  # differs between requests when several workers run
+        "ai_enabled": settings.ai_enabled,
+    }
 
 
 # Serve the built SPA when present (single-container deploys). In dev, Vite serves it.
