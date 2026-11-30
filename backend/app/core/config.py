@@ -39,6 +39,14 @@ class Settings(BaseSettings):
     SPECIALIST_EFFORT: str = "low"
     AI_RATE_LIMIT: str = "20/minute"
 
+    # Scaling: shared state for several workers / servers (see app/core/redis.py)
+    REDIS_URL: str | None = None  # e.g. redis://localhost:6379/0 ; unset = per-process memory (one process only)
+    API_RATE_LIMIT: str = "300/minute"  # per signed-in user (or IP), all endpoints together
+    MCP_MAX_CONCURRENT: int = 2  # MCP server processes allowed at once, across all workers (~110 MB each; small hosts: keep low)
+    MCP_QUEUE_TIMEOUT_S: int = 30  # how long a request waits for a free MCP slot before "busy, try again"
+    DB_POOL_SIZE: int = 5  # database connections kept open per process (PostgreSQL only)
+    DB_MAX_OVERFLOW: int = 10  # extra connections a process may open under load
+
     # Ollama (local models)
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     OLLAMA_MODEL: str = "llama3.2"
@@ -61,13 +69,12 @@ class Settings(BaseSettings):
     OLLAMA_EMBED_MODEL: str = "nomic-embed-text"
 
     # Meetings & email (Google Calendar + Gmail). See app/integrations/google_workspace.py
-    GOOGLE_MODE: str = "mock"  # mock = write to the outbox file only | google = real Calendar + Gmail
+    GOOGLE_MODE: str = "mock"  # mock = save to the outbox table only | google = real Calendar + Gmail
     GOOGLE_CLIENT_SECRET_FILE: Path = BASE_DIR / "secrets" / "google_client_secret.json"
     GOOGLE_TOKEN_FILE: Path = BASE_DIR / "secrets" / "google_token.json"
     GOOGLE_REDIRECT_ALL_TO: str | None = None  # dev safety: send every invite/email to this one address
     EMAIL_CC_ALLOWLIST: str = ""  # comma-separated outside addresses that may be CC'd, e.g. a@gmail.com,b@gmail.com
     MEETING_TIMEZONE: str = "Asia/Kolkata"
-    OUTBOX_FILE: Path = BASE_DIR / "var" / "outbox.jsonl"
 
     @field_validator("DATABASE_URL")
     @classmethod

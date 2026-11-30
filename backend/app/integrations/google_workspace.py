@@ -5,15 +5,15 @@ app/agents/meeting_tools.py call the functions here.
 
 Two modes, chosen by GOOGLE_MODE in backend/.env:
 
-  mock    (default) Nothing leaves your machine. Events and emails are only written
-          to the outbox file (backend/var/outbox.jsonl), so you can test the whole
+  mock    (default) Nothing leaves your machine. Events and emails are only saved
+          in the outbox (the outbox_messages table), so you can test the whole
           flow before setting up Google.
   google  Real Google Calendar events and real Gmail messages, sent from the Google
           account you authorise once with:
               python -m app.integrations.google_workspace auth
 
-In both modes every event and email is also appended to the outbox file, which the
-UI shows as the "Sent" history.
+In both modes every event and email is also saved in the outbox_messages database
+table, which the UI shows as the "Sent" history.
 
 Safety switch for development: set GOOGLE_REDIRECT_ALL_TO=you@gmail.com and every
 invite and email goes to that one inbox instead of the real employees.
@@ -23,21 +23,22 @@ from __future__ import annotations
 import base64
 import json
 import sys
-import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from pathlib import Path
 
+from sqlalchemy import select
+
 from app.core.config import BASE_DIR, settings
+from app.db.session import SessionLocal
 
 # What we ask Google permission for: create calendar events, and send (not read) email.
 SCOPES = [
     "https://www.googleapis.com/auth/calendar.events",
     "https://www.googleapis.com/auth/gmail.send",
 ]
-
-_outbox_lock = threading.Lock()
 
 
 class IntegrationError(Exception):
@@ -92,33 +93,29 @@ def _now() -> str:
 
 
 def _log(record: dict) -> dict:
-    """Append one event/email record to the outbox file (one JSON object per line)."""
-    path = _path(settings.OUTBOX_FILE)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with _outbox_lock, path.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+    """Save one event/email record in the outbox_messages table.
+
+    The database handles many workers writing at once (a file did not), and every
+    server sees the same history.
+    """
+    from app.models import OutboxMessage  # imported here: models import the DB setup
+
+    with SessionLocal() as db:
+        db.add(OutboxMessage(id=record["id"], kind=record["kind"], sent_by=record["sent_by"],
+                             data=json.loads(json.dumps(record, default=str))))  # plain-JSON copy
+        db.commit()
     return record
 
 
 def outbox(limit: int = 50, sent_by: str | None = None) -> list[dict]:
-    """Newest-first records from the outbox file, optionally only those sent by one user."""
-    path = _path(settings.OUTBOX_FILE)
-    if not path.exists():
-        return []
-    with _outbox_lock:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    items = []
-    for line in reversed(lines):
-        try:
-            rec = json.loads(line)
-        except ValueError:
-            continue
-        if sent_by and rec.get("sent_by") != sent_by:
-            continue
-        items.append(rec)
-        if len(items) >= limit:
-            break
-    return items
+    """Newest-first records from the outbox table, optionally only those sent by one user."""
+    from app.models import OutboxMessage
+
+    q = select(OutboxMessage.data).order_by(OutboxMessage.created_at.desc()).limit(limit)
+    if sent_by:
+        q = q.where(OutboxMessage.sent_by == sent_by)
+    with SessionLocal() as db:
+        return list(db.execute(q).scalars().all())
 
 
 # ---------------------------------------------------------------- Google auth
@@ -141,16 +138,37 @@ def _credentials():
             "Google isn't connected yet. Run: python -m app.integrations.google_workspace auth"
         )
     creds = Credentials.from_authorized_user_file(str(token), SCOPES)
-    if not creds.valid:
-        if creds.expired and creds.refresh_token:
+    if creds.valid:
+        return creds
+    if not (creds.expired and creds.refresh_token):
+        raise IntegrationError("The saved Google login is no longer valid. Run the auth command again.")
+    # The login expired (Google logins last about 1 hour). Several MCP processes may
+    # notice at the same moment, so only one refreshes at a time (_token_lock); the
+    # others then just read the fresh token it saved.
+    with _token_lock(token):
+        creds = Credentials.from_authorized_user_file(str(token), SCOPES)
+        if not creds.valid:
             try:
                 creds.refresh(Request())
             except Exception as e:
                 raise IntegrationError(f"Couldn't refresh the Google login ({e}). Run the auth command again.") from e
-            token.write_text(creds.to_json())
-        else:
-            raise IntegrationError("The saved Google login is no longer valid. Run the auth command again.")
+            tmp = token.with_suffix(".tmp")
+            tmp.write_text(creds.to_json())
+            tmp.replace(token)  # atomic swap: readers never see a half-written file
     return creds
+
+
+@contextmanager
+def _token_lock(token: Path):
+    """Cross-process lock (an OS file lock on google_token.lock) around the token refresh."""
+    import fcntl
+
+    with open(token.with_suffix(".lock"), "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)  # waits here while another process holds it
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
 
 
 def _service(api: str, version: str):
